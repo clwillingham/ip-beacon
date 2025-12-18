@@ -1,0 +1,22 @@
+[Unit]
+Description=IP Beacon Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nobody
+Group=nogroup
+ExecStart=/usr/local/bin/ip-beacon-client
+Restart=always
+RestartSec=10
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ip-beacon
+
+[Install]
+WantedBy=multi-user.target

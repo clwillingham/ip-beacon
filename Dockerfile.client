@@ -1,0 +1,29 @@
+FROM golang:1.21-alpine AS builder
+
+WORKDIR /app
+
+# Copy go mod files
+COPY go.mod go.sum* ./
+
+# Download dependencies
+RUN go mod download
+
+# Copy source code
+COPY shared/ ./shared/
+COPY client/ ./client/
+
+# Build the client
+RUN cd client && CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-w -s" -o ip-beacon-client .
+
+# Final stage
+FROM alpine:latest
+
+RUN apk --no-cache add ca-certificates
+
+WORKDIR /app
+
+COPY --from=builder /app/client/ip-beacon-client .
+
+VOLUME /config
+
+CMD ["./ip-beacon-client", "-config=/config"]

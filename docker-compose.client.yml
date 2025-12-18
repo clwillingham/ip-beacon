@@ -1,0 +1,34 @@
+version: '3.8'
+
+# Use this to deploy the client as a Docker container
+# Useful for running on always-on devices like Raspberry Pi
+
+services:
+  ip-beacon-client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    container_name: ip-beacon-client
+    restart: unless-stopped
+    volumes:
+      # Mount config directory
+      - ./client-config:/config
+    environment:
+      # Optional: override config path
+      - CONFIG_PATH=/config
+    network_mode: host  # Required to get accurate public IP
+
+# First time setup:
+# 1. Create client-config directory:
+#    mkdir client-config
+#
+# 2. Initialize client:
+#    docker run --rm -v ./client-config:/config ip-beacon-client:latest ./ip-beacon-client -init -config=/config
+#
+# 3. Edit the config:
+#    nano client-config/config.json
+#
+# 4. Register with server (copy public key from initialization)
+#
+# 5. Start the client:
+#    docker-compose -f docker-compose.client.yml up -d

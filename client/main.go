@@ -26,6 +26,7 @@ type Config struct {
 	ServerURL  string `json:"server_url"`
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
+	Token      string `json:"token,omitempty"`
 	Interval   int    `json:"interval_minutes"`
 }
 
@@ -63,6 +64,12 @@ func main() {
 	log.Printf("Device: %s (%s)", client.config.DeviceName, client.config.DeviceID)
 	log.Printf("Server: %s", client.config.ServerURL)
 	log.Printf("Reporting interval: %d minutes", client.config.Interval)
+
+	// Attempt self-registration
+	if err := client.registerDevice(); err != nil {
+		log.Printf("Registration failed or pending: %v", err)
+		log.Printf("Waiting for admin approval...")
+	}
 
 	// Initial report
 	if err := client.reportIP(); err != nil {
@@ -120,15 +127,24 @@ func initializeClient(configPath string) error {
 	fmt.Println("Next steps:")
 	fmt.Printf("1. Edit config: %s\n", configFile)
 	fmt.Println("   - Update server_url to your server's address")
+	fmt.Println("   - Add \"token\" field if you have a registration token (enables auto-approval)")
 	fmt.Println("   - Optionally change device_name")
 	fmt.Println()
-	fmt.Printf("2. Send your public key to the server administrator:\n")
+	fmt.Printf("2. Option A - With Token (Auto-approval):\n")
+	fmt.Println("   - Add token to config.json")
+	fmt.Println("   - Start client, it will auto-register and be approved")
+	fmt.Println()
+	fmt.Printf("2. Option B - Manual Approval:\n")
+	fmt.Println("   - Start client without token")
+	fmt.Println("   - Admin approves from web interface")
+	fmt.Println()
+	fmt.Printf("3. Start the client:\n")
+	fmt.Printf("   ip-beacon-client\n")
+	fmt.Println()
+	fmt.Println("Your device info (for manual registration if needed):")
 	fmt.Printf("   Device ID: %s\n", config.DeviceID)
 	fmt.Printf("   Device Name: %s\n", config.DeviceName)
 	fmt.Printf("   Public Key: %s\n", crypto.PublicKeyToString(keyPair.PublicKey))
-	fmt.Println()
-	fmt.Println("3. Once registered, start the client:")
-	fmt.Printf("   ip-beacon-client\n")
 	fmt.Println()
 
 	return nil
@@ -158,6 +174,46 @@ func loadClient(configPath string) (*Client, error) {
 		config:  &config,
 		keyPair: keyPair,
 	}, nil
+}
+
+func (c *Client) registerDevice() error {
+	regRequest := models.RegistrationRequest{
+		DeviceID:  c.config.DeviceID,
+		PublicKey: crypto.PublicKeyToString(c.keyPair.PublicKey),
+		Name:      c.config.DeviceName,
+		Token:     c.config.Token,
+	}
+
+	data, err := json.Marshal(regRequest)
+	if err != nil {
+		return fmt.Errorf("failed to marshal registration request: %w", err)
+	}
+
+	url := c.config.ServerURL + "/api/register"
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return fmt.Errorf("failed to send registration: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	
+	if resp.StatusCode == http.StatusOK {
+		var result map[string]interface{}
+		if err := json.Unmarshal(body, &result); err == nil {
+			status, _ := result["device_status"].(string)
+			if status == "approved" {
+				log.Printf("✓ Device registered and approved")
+				return nil
+			} else if status == "pending" {
+				return fmt.Errorf("registration pending admin approval")
+			}
+		}
+		log.Printf("✓ Device registered")
+		return nil
+	}
+
+	return fmt.Errorf("server returned error: %s - %s", resp.Status, string(body))
 }
 
 func (c *Client) reportIP() error {

@@ -4,11 +4,14 @@ import "time"
 
 // Device represents a registered client device
 type Device struct {
-	ID        string    `json:"id" db:"id"`
-	PublicKey string    `json:"public_key" db:"public_key"`
-	Name      string    `json:"name" db:"name"`
-	CreatedAt time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
+	ID         string    `json:"id" db:"id"`
+	PublicKey  string    `json:"public_key" db:"public_key"`
+	Name       string    `json:"name" db:"name"`
+	Status     string    `json:"status" db:"status"` // pending, approved, rejected
+	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
+	ApprovedAt *time.Time `json:"approved_at,omitempty" db:"approved_at"`
+	ApprovedBy *string    `json:"approved_by,omitempty" db:"approved_by"`
 }
 
 // IPReport represents an IP address report from a client
@@ -32,6 +35,23 @@ type RegistrationRequest struct {
 	DeviceID  string `json:"device_id"`
 	PublicKey string `json:"public_key"`
 	Name      string `json:"name"`
+	Token     string `json:"token,omitempty"` // Optional registration token
+}
+
+// Token represents a registration token
+type Token struct {
+	ID        string    `json:"id" db:"id"`
+	Token     string    `json:"token" db:"token"`
+	Name      string    `json:"name" db:"name"`
+	Active    bool      `json:"active" db:"active"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+}
+
+// TokenCreateRequest represents a request to create a token
+type TokenCreateRequest struct {
+	Name      string     `json:"name"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // CheckIPRequest is sent to validate if an IP is allowed

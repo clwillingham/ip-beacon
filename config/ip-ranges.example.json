@@ -1,0 +1,20 @@
+{
+  "ranges": [
+    {
+      "name": "Localhost",
+      "range": "127.0.0.0/8"
+    },
+    {
+      "name": "Local Network",
+      "range": "192.168.1.0/24"
+    },
+    {
+      "name": "VPN Range",
+      "range": "10.8.0.1-10.8.0.254"
+    },
+    {
+      "name": "IPv6 Localhost",
+      "range": "::1/128"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ COPY shared/ ./shared/
 COPY server/ ./server/
 
 # Build the server
-RUN cd server && CGO_ENABLED=1 GOOS=linux go build -a -installsuffix cgo -o ip-beacon-server .
+RUN cd server && CGO_ENABLED=1 GOOS=linux go build -a -installsuffix cgo -tags "libsqlite3 sqlite_omit_load_extension" -o ip-beacon-server .
 
 # Final stage
 FROM alpine:latest

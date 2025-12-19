@@ -5,10 +5,14 @@ A self-hosted, distributed IP whitelist system with client beacons that report t
 ## 🎯 Features
 
 - **Ed25519 Cryptographic Authentication** - Clients sign their IP reports, server verifies signatures
-- **Dynamic IP Support** - Clients report IP changes every 5 minutes (configurable)
+- **Token-Based Registration** - Secure one-time registration tokens with bcrypt hashing
+- **Web-Based Client Setup** - Beautiful web UI for easy client configuration
+- **Live Status Dashboard** - Monitor client connection status in real-time
+- **Dynamic IP Support** - Clients report IP changes automatically (configurable interval)
 - **Automatic Expiration** - IPs expire if clients don't check in (default: 15 minutes)
-- **Web Management UI** - View active IPs and manage devices
+- **Web Management UI** - View active IPs, manage devices, and create registration tokens
 - **Traefik Integration** - ForwardAuth middleware for seamless reverse proxy integration
+- **Rate Limiting** - Protection against brute force attacks
 - **Lightweight** - Go-based client runs on anything (Pi, Docker, Windows, Mac, Linux)
 - **No External Dependencies** - Just SQLite for storage
 
@@ -48,9 +52,9 @@ A self-hosted, distributed IP whitelist system with client beacons that report t
 
 ## 🚀 Quick Start
 
-### Server Setup
+### 1. Start the Server
 
-#### Option 1: Docker Compose (Recommended)
+#### Option A: Docker Compose (Recommended)
 
 ```bash
 # Clone the repository
@@ -63,7 +67,7 @@ docker-compose up -d ip-beacon-server
 # Server is now running on http://localhost:8080
 ```
 
-#### Option 2: Build from Source
+#### Option B: Build from Source
 
 ```bash
 # Install dependencies
@@ -76,9 +80,20 @@ make server
 ./bin/ip-beacon-server -db=./data/ip-beacon.db -port=8080
 ```
 
-### Client Setup
+### 2. Create a Registration Token
 
-#### Step 1: Build/Install Client
+1. Open your browser to `http://localhost:8080`
+2. Navigate to the **Tokens** tab
+3. Click **Create Token**
+4. Enter a name (e.g., "my-laptop")
+5. Click **Create**
+6. **IMPORTANT:** Copy the token immediately - it won't be shown again!
+
+Token format: `token-xxxxx:yyy...` (you'll need the entire string)
+
+### 3. Setup Client
+
+#### Install Client
 
 **Option A: Download Pre-built Binary**
 ```bash
@@ -94,78 +109,63 @@ make client
 sudo make install-client
 ```
 
-#### Step 2: Initialize Client
+#### Configure Client (Web UI)
 
 ```bash
-# Initialize client (generates keys and config)
-ip-beacon-client -init
+# Start the client
+ip-beacon-client
 
 # Output:
-# ✓ Client initialized successfully!
-# 
-# Next steps:
-# 1. Edit config: /home/user/.ip-beacon/config.json
-#    - Update server_url to your server's address
-# 
-# 2. Send your public key to the server administrator:
-#    Device ID: device-1234567890
-#    Device Name: my-laptop
-#    Public Key: XYZ...
+# Client not configured. Starting web setup interface...
+# Visit http://localhost:8081 to configure
+# Waiting for setup to complete...
 ```
 
-#### Step 3: Edit Configuration
+Then open your browser to `http://localhost:8081` and:
 
-```bash
-nano ~/.ip-beacon/config.json
-```
+1. **Server URL**: Enter your server's URL (e.g., `http://your-server:8080`)
+2. **Registration Token**: Paste the token you created earlier
+3. **Device Name**: Enter a friendly name (pre-filled with hostname)
+4. **Config Directory**: Leave default or customize
+5. **Report Interval**: How often to report IP (default: 5 minutes)
+6. Click **Setup Client**
 
-```json
-{
-  "server_url": "https://your-server.com",
-  "device_id": "device-1234567890",
-  "device_name": "my-laptop",
-  "interval_minutes": 5
-}
-```
+The client will:
+- ✅ Generate cryptographic keys automatically
+- ✅ Register with the server using the token
+- ✅ Start reporting IP address immediately
+- ✅ Show live status dashboard
 
-#### Step 4: Register Device with Server
+**That's it!** No manual key exchange, no config file editing, no restarts needed.
 
-On the server, register the client's public key:
+### 4. Run Client as a Service (Optional)
 
-```bash
-curl -X POST http://localhost:8080/api/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "device_id": "device-1234567890",
-    "public_key": "XYZ...",
-    "name": "my-laptop"
-  }'
-```
-
-#### Step 5: Start Client
-
-**Run manually:**
-```bash
-ip-beacon-client
-```
-
-**Run as systemd service (Linux):**
+**Systemd (Linux):**
 ```bash
 sudo cp systemd/ip-beacon-client.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable ip-beacon-client
 sudo systemctl start ip-beacon-client
-sudo systemctl status ip-beacon-client
 ```
 
-**Run in Docker:**
+**Docker:**
 ```bash
 docker run -d \
   --name ip-beacon-client \
   -v ~/.ip-beacon:/config \
+  -p 8081:8081 \
   --restart unless-stopped \
   ip-beacon-client:latest
 ```
+
+### 5. Monitor Status
+
+Visit the client web UI anytime at `http://localhost:8081` to see:
+- ✅ Connection status (connected/disconnected)
+- 📍 Current public IP
+- 🕐 Last successful report time
+- 📊 Device information
+- ⚙️ Configuration details
 
 ## 🔧 Traefik Integration
 
@@ -208,17 +208,57 @@ http:
 
 ## 🖥️ Management UI
 
-Access the web interface at: `http://your-server:8080`
+### Server Dashboard (`http://your-server:8080`)
 
 Features:
-- View all active IPs with last-seen timestamps
-- Manage registered devices
-- See device status (active/inactive)
-- Revoke device access
+- **Active IPs Tab**: View all currently active IPs with device names and timestamps
+- **Devices Tab**: Manage all registered devices
+  - Approve/reject pending registrations
+  - Delete devices
+  - View device status
+- **Tokens Tab**: Manage registration tokens
+  - Create new tokens (shown only once!)
+  - Enable/disable tokens
+  - Delete tokens
+  - View token creation dates
+
+### Client Dashboard (`http://localhost:8081`)
+
+**Setup Interface** (first run):
+- Guided setup form with validation
+- Automatic key generation
+- Immediate registration
+- Beautiful gradient UI
+
+**Status Dashboard** (after setup):
+- Live connection status indicator
+- Current public IP address
+- Last report timestamp  
+- Device information
+- Auto-refresh every 30 seconds
+- One-click reconfigure option
 
 ## 📡 API Endpoints
 
 ### Server Endpoints
+
+#### Create Token
+```bash
+POST /api/tokens
+{
+  "name": "My Device Token",
+  "expires_at": "2024-12-31T23:59:59Z"  # Optional
+}
+
+Response:
+{
+  "id": "token-123",
+  "token": "token-123:abc...xyz",  # Full token - only shown once!
+  "name": "My Device Token",
+  "active": true,
+  "created_at": "2024-01-01T12:00:00Z"
+}
+```
 
 #### Register Device
 ```bash
@@ -226,8 +266,12 @@ POST /api/register
 {
   "device_id": "device-123",
   "public_key": "base64-encoded-key",
-  "name": "Device Name"
+  "name": "Device Name",
+  "token": "token-123:abc...xyz"  # Required
 }
+
+# Returns 404 if token is invalid (security feature)
+# Token is automatically deleted after successful registration
 ```
 
 #### Report IP (Client)
@@ -285,6 +329,14 @@ GET /api/ips
 
 ### Client Configuration
 
+The client can be configured via:
+
+**Web UI** (recommended for first-time setup):
+- Visit `http://localhost:8081` when client starts
+- Fill in the setup form
+
+**Config File** (for advanced users or automation):
+
 Located at `~/.ip-beacon/config.json`:
 
 ```json
@@ -292,17 +344,38 @@ Located at `~/.ip-beacon/config.json`:
   "server_url": "https://your-server.com",
   "device_id": "unique-device-id",
   "device_name": "friendly-name",
-  "interval_minutes": 5
+  "interval_minutes": 5,
+  "webui_port": 8081,
+  "config_path": "/home/user/.ip-beacon"
 }
+```
+
+**Command Line Flags**:
+```bash
+ip-beacon-client \
+  -config=/custom/path \
+  -webui-port=8082
 ```
 
 ## 🔒 Security Considerations
 
-1. **Not Foolproof** - VPNs bypass IP-based restrictions
-2. **Defense in Depth** - Use alongside authentication (SSO, 2FA)
-3. **HTTPS** - Always use HTTPS for the server in production
-4. **Key Protection** - Client private keys should be kept secure
+### Built-in Security Features
+
+1. **Token Hashing** - Registration tokens are hashed with bcrypt (cost 12)
+2. **One-Time Tokens** - Tokens are automatically deleted after successful registration
+3. **Rate Limiting** - 5 failed registration attempts per 15 minutes per IP
+4. **No Information Leakage** - Invalid tokens return 404 (not 401/403)
+5. **CSRF Protection** - Client web UI protected against CSRF attacks
+6. **Ed25519 Signatures** - All IP reports are cryptographically signed
+
+### Best Practices
+
+1. **HTTPS** - Always use HTTPS for the server in production
+2. **Defense in Depth** - Use alongside authentication (SSO, 2FA, OAuth)
+3. **Key Protection** - Client private keys stored in `~/.ip-beacon/` (0600 permissions)
+4. **Token Security** - Treat tokens like passwords, store securely
 5. **Regular Updates** - Keep both client and server updated
+6. **Not Foolproof** - VPNs and proxies can bypass IP-based restrictions
 
 ## 📦 Building
 
@@ -324,16 +397,18 @@ make clean
 
 ```bash
 # Run server locally
-make run-server
-
-# Initialize client
-make init-client
+make server
+./bin/ip-beacon-server -db=./data/ip-beacon.db
 
 # Run client locally
-make run-client
+make client
+./bin/ip-beacon-client
 
 # Run tests
 make test
+
+# Clean build artifacts
+make clean
 ```
 
 ## 📊 Monitoring
@@ -361,10 +436,11 @@ curl http://localhost:8080/api/ips
 - [ ] Mobile client app (iOS/Android)
 - [ ] Email/webhook notifications for new IPs
 - [ ] Geographic IP filtering
-- [ ] Rate limiting on API endpoints
 - [ ] Multi-server federation
 - [ ] Prometheus metrics
 - [ ] Grafana dashboard
+- [ ] API key authentication
+- [ ] Token usage limits
 
 ## 📄 License
 
@@ -376,6 +452,12 @@ Contributions welcome! Please open an issue or PR.
 
 ## ❓ FAQ
 
+**Q: How do I set up a new client?**
+A: Just run `ip-beacon-client` and visit `http://localhost:8081`. The web UI will guide you through setup!
+
+**Q: I lost my registration token, what do I do?**
+A: Create a new token from the server web UI. Old tokens cannot be retrieved.
+
 **Q: How often should clients report?**
 A: Default is 5 minutes. Adjust based on how quickly you need to react to IP changes vs. server load.
 
@@ -384,6 +466,12 @@ A: Their IP expires after the configured time (default: 15 minutes) and they los
 
 **Q: Can multiple devices share an IP?**
 A: Yes! Multiple devices can report the same IP (home network scenario).
+
+**Q: Do I need to manually register devices?**
+A: No! With registration tokens, devices auto-register through the web UI.
+
+**Q: How do I reconfigure a client?**
+A: Visit `http://localhost:8081` and click "Reconfigure". The client will exit and you can restart it to set up again.
 
 **Q: Is this better than Cloudflare Tunnel?**
 A: Different trade-offs. This gives you full control but requires more setup. Cloudflare is easier but creates dependency.

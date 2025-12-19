@@ -26,54 +26,105 @@ type Config struct {
 	ServerURL  string `json:"server_url"`
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
-	Token      string `json:"token,omitempty"`
 	Interval   int    `json:"interval_minutes"`
+	WebUIPort  int    `json:"webui_port,omitempty"`
+	ConfigPath string `json:"config_path,omitempty"`
 }
 
 type Client struct {
-	config  *Config
-	keyPair *crypto.KeyPair
+	config        *Config
+	keyPair       *crypto.KeyPair
+	statusTracker *StatusTracker
 }
 
 func main() {
-	init := flag.Bool("init", false, "Initialize client and generate keys")
 	configPath := flag.String("config", "", "Path to config directory (default: ~/.ip-beacon)")
+	webuiPort := flag.Int("webui-port", 8081, "Web UI port (default: 8081)")
 	flag.Parse()
 
 	if *configPath == "" {
-		home, err := os.UserHomeDir()
+		*configPath = getConfigDir()
+	}
+
+	// Initialize status tracker
+	statusTracker := &StatusTracker{
+		RegistrationStatus: "unknown",
+	}
+
+	// Check if client is configured
+	configFile := filepath.Join(*configPath, defaultConfigFile)
+	var client *Client
+	var webUI *WebUI
+
+	if _, err := os.Stat(configFile); os.IsNotExist(err) {
+		// Not configured - start web UI for setup
+		log.Printf("Client not configured. Starting web setup interface...")
+		log.Printf("Visit http://localhost:%d to configure", *webuiPort)
+		webUI = NewWebUI(*webuiPort, statusTracker)
+
+		// Start web UI in background
+		go func() {
+			if err := webUI.Start(); err != nil {
+				log.Fatalf("Failed to start web UI: %v", err)
+			}
+		}()
+
+		// Wait for setup to complete
+		log.Println("Waiting for setup to complete...")
+		setup := <-webUI.setupComplete
+		log.Println("Setup completed successfully!")
+
+		// Create client from setup data
+		client = &Client{
+			config:        setup.Config,
+			keyPair:       setup.KeyPair,
+			statusTracker: statusTracker,
+		}
+	} else {
+		// Load existing configuration
+		var err error
+		client, err = loadClient(*configPath, statusTracker)
 		if err != nil {
-			log.Fatalf("Failed to get home directory: %v", err)
+			log.Fatalf("Failed to load client: %v", err)
 		}
-		*configPath = filepath.Join(home, defaultConfigDir)
 	}
 
-	if *init {
-		if err := initializeClient(*configPath); err != nil {
-			log.Fatalf("Failed to initialize client: %v", err)
-		}
-		return
-	}
-
-	client, err := loadClient(*configPath)
-	if err != nil {
-		log.Fatalf("Failed to load client: %v", err)
+	// Override web UI port if specified
+	if *webuiPort != 8081 {
+		client.config.WebUIPort = *webuiPort
+	} else if client.config.WebUIPort == 0 {
+		client.config.WebUIPort = 8081
 	}
 
 	log.Printf("IP Beacon Client started")
 	log.Printf("Device: %s (%s)", client.config.DeviceName, client.config.DeviceID)
 	log.Printf("Server: %s", client.config.ServerURL)
 	log.Printf("Reporting interval: %d minutes", client.config.Interval)
+	log.Printf("Web UI available at http://localhost:%d", client.config.WebUIPort)
 
-	// Attempt self-registration
-	if err := client.registerDevice(); err != nil {
-		log.Printf("Registration failed or pending: %v", err)
-		log.Printf("Waiting for admin approval...")
+	// Start web UI in background if not already started
+	if webUI == nil {
+		webUI = NewWebUI(client.config.WebUIPort, statusTracker)
+	}
+	webUI.configured = true
+	webUI.config = client.config
+	webUI.keyPair = client.keyPair
+
+	if _, err := os.Stat(configFile); err == nil {
+		// Only start web UI if we loaded from existing config (not from setup)
+		go func() {
+			if err := webUI.Start(); err != nil {
+				log.Printf("Web UI error: %v", err)
+			}
+		}()
 	}
 
 	// Initial report
 	if err := client.reportIP(); err != nil {
 		log.Printf("Failed to report IP: %v", err)
+		statusTracker.mu.Lock()
+		statusTracker.Error = err.Error()
+		statusTracker.mu.Unlock()
 	}
 
 	// Setup reporting loop
@@ -83,84 +134,37 @@ func main() {
 	for range ticker.C {
 		if err := client.reportIP(); err != nil {
 			log.Printf("Failed to report IP: %v", err)
+			statusTracker.mu.Lock()
+			statusTracker.Error = err.Error()
+			statusTracker.mu.Unlock()
 		}
 	}
 }
 
-func initializeClient(configPath string) error {
-	// Create config directory
-	if err := os.MkdirAll(configPath, 0700); err != nil {
-		return fmt.Errorf("failed to create config directory: %w", err)
-	}
-
-	// Generate keys
-	keyPair, err := crypto.GenerateKeyPair()
+func getConfigDir() string {
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return fmt.Errorf("failed to generate keys: %w", err)
+		log.Fatalf("Failed to get home directory: %v", err)
 	}
-
-	keyFile := filepath.Join(configPath, defaultKeyFile)
-	if err := crypto.SaveKeyPair(keyPair, keyFile); err != nil {
-		return fmt.Errorf("failed to save keys: %w", err)
-	}
-
-	// Create config
-	config := &Config{
-		ServerURL:  "http://localhost:8080",
-		DeviceID:   generateDeviceID(),
-		DeviceName: getHostname(),
-		Interval:   5,
-	}
-
-	configFile := filepath.Join(configPath, defaultConfigFile)
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal config: %w", err)
-	}
-
-	if err := os.WriteFile(configFile, data, 0600); err != nil {
-		return fmt.Errorf("failed to write config: %w", err)
-	}
-
-	fmt.Println("✓ Client initialized successfully!")
-	fmt.Println()
-	fmt.Println("Next steps:")
-	fmt.Printf("1. Edit config: %s\n", configFile)
-	fmt.Println("   - Update server_url to your server's address")
-	fmt.Println("   - Add \"token\" field if you have a registration token (enables auto-approval)")
-	fmt.Println("   - Optionally change device_name")
-	fmt.Println()
-	fmt.Printf("2. Option A - With Token (Auto-approval):\n")
-	fmt.Println("   - Add token to config.json")
-	fmt.Println("   - Start client, it will auto-register and be approved")
-	fmt.Println()
-	fmt.Printf("2. Option B - Manual Approval:\n")
-	fmt.Println("   - Start client without token")
-	fmt.Println("   - Admin approves from web interface")
-	fmt.Println()
-	fmt.Printf("3. Start the client:\n")
-	fmt.Printf("   ip-beacon-client\n")
-	fmt.Println()
-	fmt.Println("Your device info (for manual registration if needed):")
-	fmt.Printf("   Device ID: %s\n", config.DeviceID)
-	fmt.Printf("   Device Name: %s\n", config.DeviceName)
-	fmt.Printf("   Public Key: %s\n", crypto.PublicKeyToString(keyPair.PublicKey))
-	fmt.Println()
-
-	return nil
+	return filepath.Join(home, defaultConfigDir)
 }
 
-func loadClient(configPath string) (*Client, error) {
+func loadClient(configPath string, statusTracker *StatusTracker) (*Client, error) {
 	// Load config
 	configFile := filepath.Join(configPath, defaultConfigFile)
 	configData, err := os.ReadFile(configFile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read config (run with -init to initialize): %w", err)
+		return nil, fmt.Errorf("failed to read config: %w", err)
 	}
 
 	var config Config
 	if err := json.Unmarshal(configData, &config); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
+	}
+
+	// Store config path if not set
+	if config.ConfigPath == "" {
+		config.ConfigPath = configPath
 	}
 
 	// Load keys
@@ -171,49 +175,10 @@ func loadClient(configPath string) (*Client, error) {
 	}
 
 	return &Client{
-		config:  &config,
-		keyPair: keyPair,
+		config:        &config,
+		keyPair:       keyPair,
+		statusTracker: statusTracker,
 	}, nil
-}
-
-func (c *Client) registerDevice() error {
-	regRequest := models.RegistrationRequest{
-		DeviceID:  c.config.DeviceID,
-		PublicKey: crypto.PublicKeyToString(c.keyPair.PublicKey),
-		Name:      c.config.DeviceName,
-		Token:     c.config.Token,
-	}
-
-	data, err := json.Marshal(regRequest)
-	if err != nil {
-		return fmt.Errorf("failed to marshal registration request: %w", err)
-	}
-
-	url := c.config.ServerURL + "/api/register"
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data))
-	if err != nil {
-		return fmt.Errorf("failed to send registration: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	
-	if resp.StatusCode == http.StatusOK {
-		var result map[string]interface{}
-		if err := json.Unmarshal(body, &result); err == nil {
-			status, _ := result["device_status"].(string)
-			if status == "approved" {
-				log.Printf("✓ Device registered and approved")
-				return nil
-			} else if status == "pending" {
-				return fmt.Errorf("registration pending admin approval")
-			}
-		}
-		log.Printf("✓ Device registered")
-		return nil
-	}
-
-	return fmt.Errorf("server returned error: %s - %s", resp.Status, string(body))
 }
 
 func (c *Client) reportIP() error {
@@ -254,6 +219,14 @@ func (c *Client) reportIP() error {
 	}
 
 	log.Printf("IP reported successfully: %s", ip)
+
+	// Update status tracker
+	c.statusTracker.mu.Lock()
+	c.statusTracker.LastReport = timestamp
+	c.statusTracker.LastReportIP = ip
+	c.statusTracker.Error = ""
+	c.statusTracker.mu.Unlock()
+
 	return nil
 }
 

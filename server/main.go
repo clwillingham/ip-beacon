@@ -7,15 +7,58 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/clwillingham/ip-beacon/shared/crypto"
 	"github.com/clwillingham/ip-beacon/shared/models"
 )
 
+// rateLimiter tracks failed registration attempts by IP
+type rateLimiter struct {
+	attempts map[string][]time.Time
+	mu       sync.RWMutex
+}
+
+// newRateLimiter creates a new rate limiter
+func newRateLimiter() *rateLimiter {
+	return &rateLimiter{
+		attempts: make(map[string][]time.Time),
+	}
+}
+
+// allow checks if an IP is allowed to make a request
+func (rl *rateLimiter) allow(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+	windowStart := now.Add(-15 * time.Minute)
+
+	// Clean up old attempts
+	attempts := rl.attempts[ip]
+	validAttempts := []time.Time{}
+	for _, t := range attempts {
+		if t.After(windowStart) {
+			validAttempts = append(validAttempts, t)
+		}
+	}
+	rl.attempts[ip] = validAttempts
+
+	// Check if limit exceeded
+	if len(validAttempts) >= 5 {
+		return false
+	}
+
+	// Record this attempt
+	rl.attempts[ip] = append(validAttempts, now)
+	return true
+}
+
 type Server struct {
 	db                *Database
 	expirationMinutes int
+	rateLimiter       *rateLimiter
 }
 
 func main() {
@@ -34,6 +77,7 @@ func main() {
 	server := &Server{
 		db:                db,
 		expirationMinutes: *expiration,
+		rateLimiter:       newRateLimiter(),
 	}
 
 	// Start cleanup goroutine
@@ -82,55 +126,82 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Get client IP for rate limiting
+	clientIP := r.RemoteAddr
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		clientIP = strings.Split(forwarded, ",")[0]
+	}
+
 	var req models.RegistrationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	// Validate required fields
-	if req.DeviceID == "" || req.PublicKey == "" || req.Name == "" {
+	// Validate required fields (token is now required)
+	if req.DeviceID == "" || req.PublicKey == "" || req.Name == "" || req.Token == "" {
 		http.Error(w, "Missing required fields", http.StatusBadRequest)
 		return
 	}
 
-	// Validate token if provided
-	status := "pending"
-	var approvedBy *string
-	var approvedAt *time.Time
-
-	if req.Token != "" {
-		valid, err := s.db.ValidateToken(req.Token)
-		if err != nil {
-			log.Printf("Failed to validate token: %v", err)
-			http.Error(w, "Internal server error", http.StatusInternalServerError)
+	// Parse token format: "tokenID:tokenValue"
+	parts := strings.SplitN(req.Token, ":", 2)
+	if len(parts) != 2 {
+		// Rate limit failed attempts
+		if !s.rateLimiter.allow(clientIP) {
+			log.Printf("Rate limit exceeded for IP: %s", clientIP)
+			http.Error(w, "Too many requests", http.StatusTooManyRequests)
 			return
 		}
-
-		if valid {
-			// Token is valid, auto-approve
-			status = "approved"
-			approvedByValue := "token"
-			approvedBy = &approvedByValue
-			now := time.Now()
-			approvedAt = &now
-			log.Printf("Device auto-approved with token: %s (%s)", req.Name, req.DeviceID)
-		} else {
-			log.Printf("Invalid or inactive token provided for device: %s", req.DeviceID)
-			http.Error(w, "Invalid or inactive registration token", http.StatusUnauthorized)
-			return
-		}
+		log.Printf("Invalid token format for device: %s", req.DeviceID)
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
 	}
+
+	tokenID := parts[0]
+	tokenValue := parts[1]
+
+	// Validate token hash
+	token, valid := s.db.ValidateTokenHash(tokenID, tokenValue)
+	if !valid || token == nil {
+		// Rate limit failed attempts
+		if !s.rateLimiter.allow(clientIP) {
+			log.Printf("Rate limit exceeded for IP: %s", clientIP)
+			http.Error(w, "Too many requests", http.StatusTooManyRequests)
+			return
+		}
+		log.Printf("Invalid token provided for device: %s (tokenID: %s)", req.DeviceID, tokenID)
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+
+	// Verify token hash matches
+	if !crypto.ValidateToken(tokenValue, token.TokenHash) {
+		// Rate limit failed attempts
+		if !s.rateLimiter.allow(clientIP) {
+			log.Printf("Rate limit exceeded for IP: %s", clientIP)
+			http.Error(w, "Too many requests", http.StatusTooManyRequests)
+			return
+		}
+		log.Printf("Token hash validation failed for device: %s", req.DeviceID)
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+
+	// Token is valid, auto-approve
+	approvedByValue := "token:" + tokenID
+	approvedBy := &approvedByValue
+	now := time.Now()
 
 	// Create device
 	device := &models.Device{
 		ID:         req.DeviceID,
 		PublicKey:  req.PublicKey,
 		Name:       req.Name,
-		Status:     status,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
-		ApprovedAt: approvedAt,
+		Status:     "approved",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+		ApprovedAt: &now,
 		ApprovedBy: approvedBy,
 	}
 
@@ -140,13 +211,19 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("Device registered: %s (%s) - Status: %s", device.Name, device.ID, status)
+	// Delete token after successful registration (one-time use)
+	if err := s.db.DeleteToken(tokenID); err != nil {
+		log.Printf("Warning: Failed to delete token after registration: %v", err)
+		// Don't fail the registration, just log the warning
+	}
+
+	log.Printf("Device registered and auto-approved: %s (%s) - Token deleted: %s", device.Name, device.ID, tokenID)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":        "success",
-		"message":       fmt.Sprintf("Device registered with status: %s", status),
-		"device_status": status,
+		"message":       "Device registered and approved",
+		"device_status": "approved",
 	})
 }
 
@@ -382,12 +459,27 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Generate random token
-		tokenValue := generateToken()
+		// Generate cryptographically secure random token
+		tokenValue, err := crypto.GenerateToken()
+		if err != nil {
+			log.Printf("Failed to generate token: %v", err)
+			http.Error(w, "Failed to generate token", http.StatusInternalServerError)
+			return
+		}
+
+		// Hash the token
+		tokenHash, err := crypto.HashToken(tokenValue)
+		if err != nil {
+			log.Printf("Failed to hash token: %v", err)
+			http.Error(w, "Failed to hash token", http.StatusInternalServerError)
+			return
+		}
+
+		tokenID := fmt.Sprintf("token-%d", time.Now().UnixNano())
 
 		token := &models.Token{
-			ID:        fmt.Sprintf("token-%d", time.Now().Unix()),
-			Token:     tokenValue,
+			ID:        tokenID,
+			TokenHash: tokenHash,
 			Name:      req.Name,
 			Active:    true,
 			CreatedAt: time.Now(),
@@ -400,9 +492,21 @@ func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		log.Printf("Token created: %s", token.Name)
+		log.Printf("Token created: %s (ID: %s)", token.Name, tokenID)
+
+		// Return TokenCreateResponse with full token (only time it's visible)
+		// Token format: "tokenID:tokenValue"
+		response := models.TokenCreateResponse{
+			ID:        token.ID,
+			Token:     fmt.Sprintf("%s:%s", tokenID, tokenValue),
+			Name:      token.Name,
+			Active:    token.Active,
+			CreatedAt: token.CreatedAt,
+			ExpiresAt: token.ExpiresAt,
+		}
+
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(token)
+		json.NewEncoder(w).Encode(response)
 	} else {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -445,18 +549,6 @@ func (s *Server) handleTokenDetail(w http.ResponseWriter, r *http.Request) {
 	} else {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
-}
-
-// generateToken generates a random token string
-func generateToken() string {
-	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	const length = 32
-	b := make([]byte, length)
-	for i := range b {
-		b[i] = charset[time.Now().UnixNano()%int64(len(charset))]
-		time.Sleep(time.Nanosecond)
-	}
-	return string(b)
 }
 
 const managementUI = `
@@ -787,7 +879,7 @@ const managementUI = `
                     var btnText = token.active ? 'Deactivate' : 'Activate';
                     return '<tr>' +
                         '<td>' + token.name + '</td>' +
-                        '<td><code>' + token.token.substring(0, 16) + '...</code></td>' +
+                        '<td><em style="color: #888;">Hidden (shown only once at creation)</em></td>' +
                         '<td><span class="badge ' + status + '">' + status + '</span></td>' +
                         '<td>' + formatDate(token.created_at) + '</td>' +
                         '<td>' + formatDate(token.expires_at) + '</td>' +

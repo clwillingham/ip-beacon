@@ -1,8 +1,8 @@
 # Quick Start Guide
 
-Get IP Beacon running in 5 minutes!
+Get IP Beacon running in under 5 minutes with the new web-based setup!
 
-## Server Setup (One-time)
+## 🚀 Server Setup (One-time)
 
 ```bash
 # 1. Clone and start server
@@ -14,46 +14,98 @@ docker-compose up -d ip-beacon-server
 curl http://localhost:8080/api/ips
 # Should return: []
 
-# 3. Access web UI
+# 3. Open web UI
 open http://localhost:8080
 ```
 
-## Client Setup (For each device/location)
+## 🎫 Create Registration Token
+
+1. In the server web UI, click the **Tokens** tab
+2. Click **Create Token**
+3. Enter a name (e.g., "my-laptop")
+4. Click **Create**
+5. **Copy the full token** - it looks like: `token-xxxxx:yyy...`
+6. ⚠️ **Important:** Save it now - you won't see it again!
+
+## 💻 Client Setup (For each device/location)
+
+### Step 1: Install Client
 
 ```bash
-# 1. Download and install client
+# Download and install
 wget https://github.com/clwillingham/ip-beacon/releases/latest/download/ip-beacon-client-linux-amd64
 chmod +x ip-beacon-client-linux-amd64
 sudo mv ip-beacon-client-linux-amd64 /usr/local/bin/ip-beacon-client
+```
 
-# 2. Initialize client
-ip-beacon-client -init
+### Step 2: Run Client & Complete Web Setup
 
-# 3. Copy the output (Device ID and Public Key)
-
-# 4. Edit config
-nano ~/.ip-beacon/config.json
-# Change server_url to your server's address
-
-# 5. Register device on server
-curl -X POST http://your-server:8080/api/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "device_id": "PASTE_DEVICE_ID_HERE",
-    "public_key": "PASTE_PUBLIC_KEY_HERE",
-    "name": "my-laptop"
-  }'
-
-# 6. Start client
+```bash
+# Start the client
 ip-beacon-client
-# You should see: "IP reported successfully: x.x.x.x"
 
-# 7. Make it permanent (Linux)
+# You'll see:
+# Client not configured. Starting web setup interface...
+# Visit http://localhost:8081 to configure
+# Waiting for setup to complete...
+```
+
+### Step 3: Open Setup Page
+
+Open your browser to `http://localhost:8081` and fill in:
+
+- **Server URL**: `http://your-server:8080` (or your actual server URL)
+- **Registration Token**: Paste the token you copied earlier
+- **Device Name**: Give it a friendly name (pre-filled with hostname)
+- **Config Directory**: Leave default (`~/.ip-beacon`)
+- **Report Interval**: Leave default (5 minutes)
+
+Click **Setup Client** and you're done!
+
+The client will:
+- ✅ Generate keys automatically
+- ✅ Register with the server
+- ✅ Start reporting your IP immediately
+
+You should see in the terminal:
+```
+Setup completed successfully!
+IP Beacon Client started
+Device: my-laptop (device-xxxxx)
+IP reported successfully: x.x.x.x
+```
+
+### Step 4: Make it Permanent (Optional)
+
+**Linux (systemd):**
+```bash
+sudo cp systemd/ip-beacon-client.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable ip-beacon-client
 sudo systemctl start ip-beacon-client
 ```
 
-## Traefik Integration (Protect your services)
+**Docker:**
+```bash
+docker run -d \
+  --name ip-beacon-client \
+  -v ~/.ip-beacon:/config \
+  -p 8081:8081 \
+  --restart unless-stopped \
+  ip-beacon-client:latest
+```
+
+## 📊 Monitor Your Client
+
+Visit `http://localhost:8081` anytime to see:
+- ✅ Connection status (connected/disconnected)
+- 📍 Current public IP
+- 🕐 Last report time
+- 📊 Device info
+
+The dashboard auto-refreshes every 30 seconds!
+
+## 🛡️ Traefik Integration (Protect your services)
 
 Add to your docker-compose.yml:
 
@@ -71,39 +123,61 @@ services:
 
 Done! Only IPs from registered devices can access your service.
 
-## Troubleshooting
+## 🔧 Troubleshooting
+
+**I lost my registration token:**
+- Create a new one from the server web UI (Tokens tab)
+- Old tokens cannot be retrieved (security feature)
+
+**Client web UI won't open:**
+```bash
+# Check if client is running
+ps aux | grep ip-beacon-client
+
+# Try custom port
+ip-beacon-client -webui-port=8082
+```
 
 **Client can't connect to server:**
 ```bash
-# Check server is accessible
+# Verify server is accessible
 curl http://your-server:8080/api/ips
 
-# Check client config
-cat ~/.ip-beacon/config.json
+# Check firewall allows port 8080
 ```
 
-**Server shows 401 Unauthorized:**
-```bash
-# Device might not be registered
-curl http://your-server:8080/api/devices
-
-# Re-register if needed
-```
+**Want to reconfigure?**
+- Visit `http://localhost:8081`
+- Click "Reconfigure" button
+- Restart client and setup again
 
 **IP not updating:**
 ```bash
-# Check client is running
-ps aux | grep ip-beacon-client
-
-# Check client logs
+# Check client status at http://localhost:8081
+# Or view logs:
 journalctl -u ip-beacon-client -f
 ```
 
-## What's Next?
+**Registration failed:**
+- Make sure you copied the FULL token (token-xxxxx:yyy...)
+- Tokens are one-time use - create a new one if needed
+- Check server URL is correct and accessible
 
-- Set up multiple clients for different locations
+## 🎉 What's Next?
+
+- Set up clients on multiple devices/locations (just create more tokens!)
 - Configure Traefik to protect your services
-- Monitor the web UI at http://your-server:8080
-- Set up HTTPS with Let's Encrypt (included in docker-compose.yml)
+- Monitor everything from the server web UI at `http://your-server:8080`
+- Check client status anytime at `http://localhost:8081`
+- Set up HTTPS with Let's Encrypt (see docs/NGINX.md or docs/TRAEFIK.md)
+
+## 💡 Key Features You Just Enabled
+
+- ✅ **Secure Token Registration** - Tokens are hashed and one-time use
+- ✅ **Web-Based Setup** - No command line config editing needed
+- ✅ **Auto-Registration** - Clients register themselves
+- ✅ **Live Status** - Real-time monitoring dashboard
+- ✅ **Rate Limited** - Protection against brute force
+- ✅ **No Manual Keys** - Automatic Ed25519 key generation
 
 For full documentation, see [README.md](README.md).

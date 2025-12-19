@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/clwillingham/ip-beacon/shared/models"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 // Database handles all database operations
@@ -56,7 +56,7 @@ func (d *Database) initSchema() error {
 
 	CREATE TABLE IF NOT EXISTS tokens (
 		id TEXT PRIMARY KEY,
-		token TEXT NOT NULL UNIQUE,
+		token_hash TEXT NOT NULL,
 		name TEXT NOT NULL,
 		active INTEGER NOT NULL DEFAULT 1,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -77,7 +77,7 @@ func (d *Database) initSchema() error {
 func (d *Database) AddDevice(device *models.Device) error {
 	query := `INSERT INTO devices (id, public_key, name, status, created_at, updated_at, approved_at, approved_by) 
 	          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	
+
 	_, err := d.db.Exec(query, device.ID, device.PublicKey, device.Name, device.Status,
 		device.CreatedAt, device.UpdatedAt, device.ApprovedAt, device.ApprovedBy)
 	if err != nil {
@@ -91,7 +91,7 @@ func (d *Database) AddDevice(device *models.Device) error {
 func (d *Database) GetDevice(deviceID string) (*models.Device, error) {
 	query := `SELECT id, public_key, name, status, created_at, updated_at, approved_at, approved_by
 	          FROM devices WHERE id = ?`
-	
+
 	var device models.Device
 	err := d.db.QueryRow(query, deviceID).Scan(
 		&device.ID, &device.PublicKey, &device.Name, &device.Status,
@@ -111,7 +111,7 @@ func (d *Database) GetDevice(deviceID string) (*models.Device, error) {
 func (d *Database) GetAllDevices() ([]*models.Device, error) {
 	query := `SELECT id, public_key, name, status, created_at, updated_at, approved_at, approved_by 
 	          FROM devices ORDER BY created_at DESC`
-	
+
 	rows, err := d.db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query devices: %w", err)
@@ -146,7 +146,7 @@ func (d *Database) UpdateIP(deviceID, ip string) error {
 	          VALUES (?, ?, ?) 
 	          ON CONFLICT(device_id) 
 	          DO UPDATE SET ip = excluded.ip, last_seen = excluded.last_seen`
-	
+
 	_, err := d.db.Exec(query, deviceID, ip, time.Now())
 	if err != nil {
 		return fmt.Errorf("failed to update IP: %w", err)
@@ -163,7 +163,7 @@ func (d *Database) GetActiveIPs() ([]*models.ActiveIP, error) {
 		JOIN devices d ON ai.device_id = d.id
 		ORDER BY ai.last_seen DESC
 	`
-	
+
 	rows, err := d.db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query active IPs: %w", err)
@@ -173,7 +173,7 @@ func (d *Database) GetActiveIPs() ([]*models.ActiveIP, error) {
 	activeIPs := make([]*models.ActiveIP, 0)
 	for rows.Next() {
 		var activeIP models.ActiveIP
-		if err := rows.Scan(&activeIP.DeviceID, &activeIP.DeviceName, 
+		if err := rows.Scan(&activeIP.DeviceID, &activeIP.DeviceName,
 			&activeIP.IP, &activeIP.LastSeen); err != nil {
 			return nil, fmt.Errorf("failed to scan active IP: %w", err)
 		}
@@ -191,10 +191,10 @@ func (d *Database) CheckIP(ip string) (*models.ActiveIP, error) {
 		JOIN devices d ON ai.device_id = d.id
 		WHERE ai.ip = ?
 	`
-	
+
 	var activeIP models.ActiveIP
 	err := d.db.QueryRow(query, ip).Scan(
-		&activeIP.DeviceID, &activeIP.DeviceName, 
+		&activeIP.DeviceID, &activeIP.DeviceName,
 		&activeIP.IP, &activeIP.LastSeen,
 	)
 	if err != nil {
@@ -210,7 +210,7 @@ func (d *Database) CheckIP(ip string) (*models.ActiveIP, error) {
 // CleanupExpiredIPs removes IPs that haven't checked in within the expiration period
 func (d *Database) CleanupExpiredIPs(expirationMinutes int) (int, error) {
 	query := `DELETE FROM active_ips WHERE last_seen < ?`
-	
+
 	cutoff := time.Now().Add(-time.Duration(expirationMinutes) * time.Minute)
 	result, err := d.db.Exec(query, cutoff)
 	if err != nil {
@@ -231,7 +231,7 @@ func (d *Database) ApproveDevice(deviceID, approvedBy string) error {
 	now := time.Now()
 	query := `UPDATE devices SET status = 'approved', approved_at = ?, approved_by = ?, updated_at = ? 
 	          WHERE id = ?`
-	
+
 	_, err := d.db.Exec(query, now, approvedBy, now, deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to approve device: %w", err)
@@ -242,7 +242,7 @@ func (d *Database) ApproveDevice(deviceID, approvedBy string) error {
 // RejectDevice rejects a pending device
 func (d *Database) RejectDevice(deviceID string) error {
 	query := `UPDATE devices SET status = 'rejected', updated_at = ? WHERE id = ?`
-	
+
 	_, err := d.db.Exec(query, time.Now(), deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to reject device: %w", err)
@@ -254,7 +254,7 @@ func (d *Database) RejectDevice(deviceID string) error {
 func (d *Database) GetPendingDevices() ([]*models.Device, error) {
 	query := `SELECT id, public_key, name, status, created_at, updated_at, approved_at, approved_by 
 	          FROM devices WHERE status = 'pending' ORDER BY created_at DESC`
-	
+
 	rows, err := d.db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query pending devices: %w", err)
@@ -278,10 +278,10 @@ func (d *Database) GetPendingDevices() ([]*models.Device, error) {
 
 // CreateToken creates a new registration token
 func (d *Database) CreateToken(token *models.Token) error {
-	query := `INSERT INTO tokens (id, token, name, active, created_at, expires_at) 
+	query := `INSERT INTO tokens (id, token_hash, name, active, created_at, expires_at) 
 	          VALUES (?, ?, ?, ?, ?, ?)`
-	
-	_, err := d.db.Exec(query, token.ID, token.Token, token.Name, token.Active,
+
+	_, err := d.db.Exec(query, token.ID, token.TokenHash, token.Name, token.Active,
 		token.CreatedAt, token.ExpiresAt)
 	if err != nil {
 		return fmt.Errorf("failed to create token: %w", err)
@@ -289,14 +289,14 @@ func (d *Database) CreateToken(token *models.Token) error {
 	return nil
 }
 
-// GetToken retrieves a token by its value
-func (d *Database) GetToken(tokenValue string) (*models.Token, error) {
-	query := `SELECT id, token, name, active, created_at, expires_at 
-	          FROM tokens WHERE token = ?`
-	
+// GetTokenByID retrieves a token by its ID
+func (d *Database) GetTokenByID(tokenID string) (*models.Token, error) {
+	query := `SELECT id, token_hash, name, active, created_at, expires_at 
+	          FROM tokens WHERE id = ?`
+
 	var token models.Token
-	err := d.db.QueryRow(query, tokenValue).Scan(
-		&token.ID, &token.Token, &token.Name, &token.Active,
+	err := d.db.QueryRow(query, tokenID).Scan(
+		&token.ID, &token.TokenHash, &token.Name, &token.Active,
 		&token.CreatedAt, &token.ExpiresAt,
 	)
 	if err != nil {
@@ -311,9 +311,9 @@ func (d *Database) GetToken(tokenValue string) (*models.Token, error) {
 
 // GetAllTokens retrieves all tokens
 func (d *Database) GetAllTokens() ([]*models.Token, error) {
-	query := `SELECT id, token, name, active, created_at, expires_at 
+	query := `SELECT id, token_hash, name, active, created_at, expires_at 
 	          FROM tokens ORDER BY created_at DESC`
-	
+
 	rows, err := d.db.Query(query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query tokens: %w", err)
@@ -323,7 +323,7 @@ func (d *Database) GetAllTokens() ([]*models.Token, error) {
 	tokens := make([]*models.Token, 0)
 	for rows.Next() {
 		var token models.Token
-		if err := rows.Scan(&token.ID, &token.Token, &token.Name, &token.Active,
+		if err := rows.Scan(&token.ID, &token.TokenHash, &token.Name, &token.Active,
 			&token.CreatedAt, &token.ExpiresAt); err != nil {
 			return nil, fmt.Errorf("failed to scan token: %w", err)
 		}
@@ -336,7 +336,7 @@ func (d *Database) GetAllTokens() ([]*models.Token, error) {
 // UpdateToken updates a token's active status
 func (d *Database) UpdateToken(tokenID string, active bool) error {
 	query := `UPDATE tokens SET active = ? WHERE id = ?`
-	
+
 	_, err := d.db.Exec(query, active, tokenID)
 	if err != nil {
 		return fmt.Errorf("failed to update token: %w", err)
@@ -353,22 +353,22 @@ func (d *Database) DeleteToken(tokenID string) error {
 	return nil
 }
 
-// ValidateToken checks if a token is valid
-func (d *Database) ValidateToken(tokenValue string) (bool, error) {
-	token, err := d.GetToken(tokenValue)
+// ValidateTokenHash checks if a token is valid by comparing against stored hash
+func (d *Database) ValidateTokenHash(tokenID, tokenValue string) (*models.Token, bool) {
+	token, err := d.GetTokenByID(tokenID)
 	if err != nil {
-		return false, nil // Token doesn't exist
+		return nil, false // Token doesn't exist
 	}
 
 	// Check if active
 	if !token.Active {
-		return false, nil
+		return nil, false
 	}
 
 	// Check if expired
 	if token.ExpiresAt != nil && token.ExpiresAt.Before(time.Now()) {
-		return false, nil
+		return nil, false
 	}
 
-	return true, nil
+	return token, true
 }

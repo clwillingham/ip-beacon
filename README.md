@@ -206,7 +206,82 @@ http:
       service: my-service
 ```
 
-## 🖥️ Management UI
+## � Static IP Ranges
+
+You can configure static IP ranges that are always whitelisted, bypassing beacon authentication. Perfect for local networks, VPNs, and localhost.
+
+### Configuration
+
+Create a JSON file with your IP ranges:
+
+```json
+{
+  "ranges": [
+    {
+      "name": "Localhost",
+      "range": "127.0.0.0/8"
+    },
+    {
+      "name": "Local Network",
+      "range": "192.168.1.0/24"
+    },
+    {
+      "name": "VPN Range",
+      "range": "10.8.0.1-10.8.0.254"
+    }
+  ]
+}
+```
+
+### Supported Formats
+
+- **CIDR Notation**: `192.168.1.0/24`, `10.0.0.0/8`, `127.0.0.0/8`
+- **IP Ranges**: `10.8.0.1-10.8.0.254`, `192.168.1.100-192.168.1.200`
+- **IPv6 Support**: `::1/128`, `fe80::/10`
+
+### Usage
+
+Start the server with the `-ip-ranges` flag:
+
+```bash
+./ip-beacon-server -db=ip-beacon.db -port=8080 -ip-ranges=config/ip-ranges.json
+```
+
+Or with Docker:
+
+```yaml
+services:
+  ip-beacon-server:
+    image: ip-beacon-server:latest
+    volumes:
+      - ./config/ip-ranges.json:/config/ip-ranges.json
+    command: ["-ip-ranges=/config/ip-ranges.json"]
+```
+
+### Behavior
+
+- ✅ **Priority**: IP ranges are checked **before** beacons
+- ✅ **Bypass**: IPs matching a range bypass beacon authentication entirely
+- ✅ **Read-Only**: Ranges are configured via file, displayed read-only in UI
+- ✅ **Hot Reload**: Requires server restart to update ranges
+
+### Example Configuration
+
+See `config/ip-ranges.example.json` for a complete example.
+
+### API Response
+
+When an IP matches a range, the `/api/check` response includes:
+
+```json
+{
+  "allowed": true,
+  "source": "ip_range",
+  "range_name": "Local Network"
+}
+```
+
+## �🖥️ Management UI
 
 ### Server Dashboard (`http://your-server:8080`)
 
@@ -220,8 +295,11 @@ Features:
   - Create new tokens (shown only once!)
   - Enable/disable tokens
   - Delete tokens
-  - View token creation dates
-
+  - View token creation dates- **IP Ranges Tab**: View configured static IP ranges
+  - Display all loaded ranges
+  - View range type (CIDR or IP range)
+  - See IP count per range
+  - Read-only (managed via config file)
 ### Client Dashboard (`http://localhost:8081`)
 
 **Setup Interface** (first run):
@@ -292,12 +370,20 @@ GET /api/check?ip=1.2.3.4
 GET /api/check
 # (uses X-Forwarded-For header)
 
-Response:
+Response (when IP matches a beacon):
 {
   "allowed": true,
+  "source": "beacon",
   "device_id": "device-123",
   "device_name": "my-laptop",
   "last_seen": "2024-01-01T12:00:00Z"
+}
+
+Response (when IP matches a static range):
+{
+  "allowed": true,
+  "source": "ip_range",
+  "range_name": "Local Network"
 }
 ```
 
@@ -316,6 +402,24 @@ DELETE /api/devices/{device_id}
 GET /api/ips
 ```
 
+#### List IP Ranges
+```bash
+GET /api/ip-ranges
+
+Response:
+{
+  "ranges": [
+    {
+      "name": "Local Network",
+      "range": "192.168.1.0/24",
+      "type": "cidr",
+      "ip_count": 256
+    }
+  ],
+  "configPath": "/path/to/config.json"
+}
+```
+
 ## ⚙️ Configuration
 
 ### Server Configuration
@@ -324,7 +428,8 @@ GET /api/ips
 ./ip-beacon-server \
   -db=/path/to/database.db \
   -port=8080 \
-  -expiration=15  # Minutes until IP expires
+  -expiration=15 \  # Minutes until IP expires
+  -ip-ranges=/path/to/ip-ranges.json  # Optional static IP ranges
 ```
 
 ### Client Configuration

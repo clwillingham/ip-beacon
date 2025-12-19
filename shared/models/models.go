@@ -72,7 +72,17 @@ type CheckIPRequest struct {
 // CheckIPResponse returns whether an IP is whitelisted
 type CheckIPResponse struct {
 	Allowed    bool      `json:"allowed"`
+	Source     string    `json:"source,omitempty"`     // "ip_range" or "beacon"
+	RangeName  string    `json:"range_name,omitempty"` // Name of the IP range (if source is ip_range)
 	DeviceID   string    `json:"device_id,omitempty"`
 	DeviceName string    `json:"device_name,omitempty"`
 	LastSeen   time.Time `json:"last_seen,omitempty"`
+}
+
+// IPRange represents a static IP range configuration
+type IPRange struct {
+	Name    string `json:"name"`
+	Range   string `json:"range"`
+	Type    string `json:"type"`     // "cidr" or "range"
+	IPCount int64  `json:"ip_count"` // number of IPs covered
 }

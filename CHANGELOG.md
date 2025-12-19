@@ -1,5 +1,61 @@
 # Changelog
 
+## Version 2.2.0 - Static IP Ranges (2024-12-19)
+
+### 📍 Static IP Range Support
+
+#### Configuration
+- **NEW:** Support for static IP ranges that bypass beacon authentication
+- JSON configuration file format for defining IP ranges
+- Two supported formats:
+  - **CIDR Notation**: `192.168.1.0/24`, `10.0.0.0/8`, `127.0.0.0/8`
+  - **IP Ranges**: `10.8.0.1-10.8.0.254`, `192.168.1.100-192.168.1.200`
+- IPv4 and IPv6 support
+- Server flag: `-ip-ranges=/path/to/config.json`
+
+#### Behavior
+- IP ranges are checked **before** beacon database lookups
+- IPs matching a range bypass authentication entirely
+- Perfect for local networks, VPNs, and localhost
+- Configuration is file-based and read-only in UI
+- Server restart required to update ranges
+
+#### Web UI
+- **NEW:** IP Ranges tab in management dashboard
+- Displays all configured ranges with:
+  - Range name and description
+  - Range notation (CIDR or IP range format)
+  - Type indicator (CIDR or range)
+  - IP count per range
+  - Configuration file path
+- Auto-refresh every 30 seconds
+- Read-only display (edit via config file)
+
+#### API Changes
+- Enhanced `/api/check` response:
+  - Now includes `source` field: `"beacon"` or `"ip_range"`
+  - Includes `range_name` when matched via IP range
+- **NEW:** `/api/ip-ranges` endpoint:
+  - GET: Returns all configured ranges with metadata
+  - Includes config file path
+
+#### Models
+- `CheckIPResponse` updated with `source` and `range_name` fields
+- **NEW:** `IPRange` model for range display
+
+### 📚 Documentation
+- README updated with Static IP Ranges section
+- Example config file: `config/ip-ranges.example.json`
+- Test config file: `config/ip-ranges.test.json`
+- Full implementation plan: `IP_RANGES_IMPLEMENTATION_PLAN.md`
+
+### 🔧 Implementation Details
+- **NEW:** `server/ipranges.go` - IP range manager with CIDR/range parsing
+- Thread-safe range matching with RWMutex
+- Efficient CIDR matching using `net.IPNet.Contains()`
+- IP range matching with inclusive bounds
+- Startup logging of loaded ranges with IP counts
+
 ## Version 2.1.0 - Enhanced Security & Client Web UI (2024-12-19)
 
 ### 🔒 Major Security Enhancements

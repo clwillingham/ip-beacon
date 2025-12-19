@@ -59,12 +59,14 @@ type Server struct {
 	db                *Database
 	expirationMinutes int
 	rateLimiter       *rateLimiter
+	ipRangeManager    *IPRangeManager
 }
 
 func main() {
 	dbPath := flag.String("db", "ip-beacon.db", "Path to SQLite database")
 	port := flag.String("port", "8080", "Port to listen on")
 	expiration := flag.Int("expiration", 15, "IP expiration time in minutes (default 15)")
+	ipRangesPath := flag.String("ip-ranges", "", "Path to IP ranges JSON config file (optional)")
 	flag.Parse()
 
 	// Initialize database
@@ -74,10 +76,28 @@ func main() {
 	}
 	defer db.Close()
 
+	// Initialize IP range manager
+	ipRangeManager, err := NewIPRangeManager(*ipRangesPath)
+	if err != nil {
+		log.Fatalf("Failed to initialize IP range manager: %v", err)
+	}
+
+	// Log loaded IP ranges
+	ranges := ipRangeManager.GetRanges()
+	if len(ranges) > 0 {
+		log.Printf("Loaded %d IP range(s):", len(ranges))
+		for _, r := range ranges {
+			log.Printf("  - %s: %s (%s, %d IPs)", r.Name, r.Range, r.Type, r.IPCount)
+		}
+	} else {
+		log.Println("No IP ranges configured")
+	}
+
 	server := &Server{
 		db:                db,
 		expirationMinutes: *expiration,
 		rateLimiter:       newRateLimiter(),
+		ipRangeManager:    ipRangeManager,
 	}
 
 	// Start cleanup goroutine
@@ -95,6 +115,7 @@ func main() {
 	http.HandleFunc("/api/ips", server.handleActiveIPs)
 	http.HandleFunc("/api/tokens", server.handleTokens)
 	http.HandleFunc("/api/tokens/", server.handleTokenDetail)
+	http.HandleFunc("/api/ip-ranges", server.handleIPRanges)
 	http.HandleFunc("/", server.handleUI)
 
 	log.Printf("Server starting on port %s", *port)
@@ -289,6 +310,22 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.RemoteAddr, ":")[0]
 	}
 
+	// First, check if IP is in a configured static range
+	allowed, rangeName := s.ipRangeManager.IsAllowed(ip)
+	if allowed {
+		log.Printf("IP %s allowed via IP range: %s", ip, rangeName)
+		response := models.CheckIPResponse{
+			Allowed:   true,
+			Source:    "ip_range",
+			RangeName: rangeName,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(response)
+		return
+	}
+
+	// If not in a static range, check beacon database
 	activeIP, err := s.db.CheckIP(ip)
 	if err != nil {
 		log.Printf("Error checking IP: %v", err)
@@ -301,6 +338,7 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if activeIP != nil {
+		response.Source = "beacon"
 		response.DeviceID = activeIP.DeviceID
 		response.DeviceName = activeIP.DeviceName
 		response.LastSeen = activeIP.LastSeen
@@ -551,6 +589,25 @@ func (s *Server) handleTokenDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleIPRanges returns the configured IP ranges
+func (s *Server) handleIPRanges(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	ranges := s.ipRangeManager.GetRanges()
+	configPath := s.ipRangeManager.GetFilePath()
+
+	response := map[string]interface{}{
+		"ranges":     ranges,
+		"configPath": configPath,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
 const managementUI = `
 <!DOCTYPE html>
 <html>
@@ -657,6 +714,7 @@ const managementUI = `
                 <div class="tab active" onclick="switchTab('active-ips')">Active IPs</div>
                 <div class="tab" onclick="switchTab('all-devices')">All Devices</div>
                 <div class="tab" onclick="switchTab('tokens')">Registration Tokens</div>
+                <div class="tab" onclick="switchTab('ip-ranges')">IP Ranges</div>
             </div>
 
             <div class="tab-content active" id="active-ips-content">
@@ -716,6 +774,32 @@ const managementUI = `
                     <tbody id="tokensBody"></tbody>
                 </table>
             </div>
+
+            <div class="tab-content" id="ip-ranges-content">
+                <div class="section-header">
+                    <h2>Static IP Ranges</h2>
+                    <button class="btn-primary" onclick="loadIPRanges()">Refresh</button>
+                </div>
+                <div id="ip-ranges-info" style="margin-bottom: 20px; padding: 15px; background: #f8f9fa; border-radius: 8px; border-left: 4px solid #3498db;">
+                    <strong>Configuration:</strong> <span id="ip-ranges-path"></span>
+                    <br><br>
+                    IP ranges are configured via JSON file and are read-only in the UI. 
+                    These ranges bypass beacon authentication and are checked before beacons.
+                    <br><br>
+                    <em>To modify ranges, edit the JSON config file and restart the server.</em>
+                </div>
+                <table id="ipRangesTable">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Range</th>
+                            <th>Type</th>
+                            <th>IP Count</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ipRangesBody"></tbody>
+                </table>
+            </div>
         </div>
     </div>
 
@@ -759,6 +843,7 @@ const managementUI = `
             event.target.classList.add('active');
             document.getElementById(tab + '-content').classList.add('active');
             if (tab === 'tokens') loadTokens();
+            if (tab === 'ip-ranges') loadIPRanges();
         }
 
         function formatDate(dateStr) {
@@ -962,16 +1047,48 @@ const managementUI = `
             loadTokens();
         }
 
+        async function loadIPRanges() {
+            var response = await fetch('/api/ip-ranges');
+            var data = await response.json();
+            var tbody = document.getElementById('ipRangesBody');
+            
+            // Update config path display
+            var pathDisplay = data.configPath ? data.configPath : 'Not configured';
+            document.getElementById('ip-ranges-path').textContent = pathDisplay;
+            
+            if (data.ranges && data.ranges.length) {
+                tbody.innerHTML = data.ranges.map(function(range) {
+                    return '<tr>' +
+                        '<td><strong>' + range.name + '</strong></td>' +
+                        '<td><code style="background: #f5f5f5; padding: 4px 8px; border-radius: 4px;">' + range.range + '</code></td>' +
+                        '<td><span class="badge active">' + range.type + '</span></td>' +
+                        '<td>' + formatNumber(range.ip_count) + '</td>' +
+                        '</tr>';
+                }).join('');
+            } else {
+                tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No IP ranges configured</td></tr>';
+            }
+        }
+
+        function formatNumber(num) {
+            if (num >= 1000000000) return (num / 1000000000).toFixed(2) + 'B';
+            if (num >= 1000000) return (num / 1000000).toFixed(2) + 'M';
+            if (num >= 1000) return (num / 1000).toFixed(2) + 'K';
+            return num.toString();
+        }
+
         loadActiveIPs();
         loadDevices();
         loadPendingDevices();
         loadTokens();
+        loadIPRanges();
         
         setInterval(function() {
             loadActiveIPs();
             loadPendingDevices();
             if (currentTab === 'all-devices') loadDevices();
             if (currentTab === 'tokens') loadTokens();
+            if (currentTab === 'ip-ranges') loadIPRanges();
         }, 30000);
     </script>
 </body>
